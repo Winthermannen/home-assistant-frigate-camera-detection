@@ -1,0 +1,67 @@
+# Ready to paste: Settings -> Automations & scenes -> Create automation -> (...) -> Edit in YAML.
+# Replace everything there with this file. Change notify.mobile_app_TODO_PHONE first.
+# Needs the helpers from homeassistant/helpers.yaml (plate automation only).
+id: frigate_plate_notify
+alias: "Frigate: license plate recognised -> phone"
+description: "One notification per car with the plate text and a snapshot."
+mode: queued          # do not drop messages that arrive in quick succession
+max: 10
+triggers:
+  - trigger: mqtt
+    topic: frigate/tracked_object_update
+    # Only LPR messages (face / description messages use the same topic).
+    value_template: "{{ value_json.type }}"
+    payload: "lpr"
+conditions:
+  # A plate must be present.
+  - condition: template
+    value_template: "{{ trigger.payload_json.plate | default('') | length > 0 }}"
+  # Event id not already notified (same car).
+  - condition: template
+    value_template: >
+      {{ trigger.payload_json.id not in states('input_text.frigate_last_plate_event').split('|') }}
+  # Same plate not notified within the last 300 s (same car again).
+  - condition: template
+    value_template: >
+      {% set ns = namespace(recent=false) %}
+      {% for e in states('input_text.frigate_last_plate').split('|') if '@' in e %}
+        {% set p, ts = e.split('@') %}
+        {% if p == trigger.payload_json.plate and as_timestamp(now()) - ts | int(0) < 300 %}
+          {% set ns.recent = true %}
+        {% endif %}
+      {% endfor %}
+      {{ not ns.recent }}
+actions:
+  # Remember the event BEFORE sending, so a second message that arrives
+  # during sending is already filtered out. Keep the last 8 entries.
+  - action: input_text.set_value
+    target: { entity_id: input_text.frigate_last_plate_event }
+    data:
+      value: "{{ (states('input_text.frigate_last_plate_event').split('|') + [trigger.payload_json.id])[-8:] | join('|') }}"
+  - action: input_text.set_value
+    target: { entity_id: input_text.frigate_last_plate }
+    data:
+      value: "{{ (states('input_text.frigate_last_plate').split('|') + [trigger.payload_json.plate ~ '@' ~ (as_timestamp(now()) | int)])[-8:] | join('|') }}"
+  - action: notify.mobile_app_TODO_PHONE      # TODO: your notify service
+    data:
+      title: >
+        {% if trigger.payload_json.name %}Känd bil: {{ trigger.payload_json.name }}
+        {% else %}Okänd bil{% endif %}
+      message: >
+        Registreringsnummer {{ trigger.payload_json.plate }}
+        ({{ (trigger.payload_json.score * 100) | round(0) }} % säker)
+        vid {{ trigger.payload_json.camera }}
+      data:
+        tag: "frigate-plate-{{ trigger.payload_json.id }}"
+        group: frigate-plates
+        # Snapshot through the Frigate integration (works without exposing Frigate).
+        image: "/api/frigate/notifications/{{ trigger.payload_json.id }}/snapshot.jpg"
+        # iOS: show the picture on long-press; Android: shown in the shade.
+        attachment:
+          url: "/api/frigate/notifications/{{ trigger.payload_json.id }}/snapshot.jpg"
+          content-type: jpeg
+        # Tapping the notification opens the snapshot (iOS: url, Android:
+        # clickAction). Change to one of your own dashboards if you like.
+        # (Not verified on a phone: if tapping does nothing, use a dashboard path.)
+        url: "/api/frigate/notifications/{{ trigger.payload_json.id }}/snapshot.jpg"
+        clickAction: "/api/frigate/notifications/{{ trigger.payload_json.id }}/snapshot.jpg"

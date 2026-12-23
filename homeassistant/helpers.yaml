@@ -1,0 +1,23 @@
+# Helpers needed by automations.yaml (for the plate de-duplication).
+#
+# Easiest: create them in the UI instead of YAML:
+#   Settings -> Devices & services -> Helpers -> Create helper -> Text
+#   Name: "Frigate last plate event"   (entity id becomes input_text.frigate_last_plate_event)
+#   Max length: 255
+# Both must have Max length 255 (they hold the last 8 entries, separated by |;
+# about 200 characters at most).
+# Create a second one named "Frigate last plate" (input_text.frigate_last_plate)
+#
+# If you prefer YAML, add this to configuration.yaml (or include the file):
+#   input_text: !include homeassistant/helpers.yaml     # adjust the path
+# and restart Home Assistant. Use ONE of the two methods, not both.
+
+frigate_last_plate_event:
+  name: Frigate last plate event
+  max: 255
+  initial: ""
+
+frigate_last_plate:
+  name: Frigate last plate
+  max: 255
+  initial: ""

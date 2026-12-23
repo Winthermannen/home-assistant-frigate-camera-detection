@@ -1,0 +1,143 @@
+# Home Assistant automations for Frigate (plate + indoor person test).
+# Written in the current Home Assistant syntax (triggers / conditions / actions).
+#
+# Easiest install: use the ready-to-paste single automations in
+#   homeassistant/paste/plate-notify.yaml   and   homeassistant/paste/person-test.yaml
+# (Settings -> Automations & scenes -> Create automation -> (...) -> Edit in YAML,
+#  replace everything with the file's content). This file holds the same two
+#  automations as a list, for people who maintain automations.yaml by hand.
+#
+# BEFORE USE:
+#   1. Replace  notify.mobile_app_TODO_PHONE  with your phone's service
+#      (Developer tools / "Verktyg" -> Actions, search "notify.mobile_app_").
+#   2. Create the two helpers in helpers.yaml (input_text, max length 255).
+#   3. The Frigate integration (HACS) must be installed: it provides the
+#      /api/frigate/notifications/<id>/snapshot.jpg URL used for the picture.
+#
+# How the de-duplication works (read once):
+#   Frigate sends a "tracked_object_update" of type "lpr" EVERY TIME it improves
+#   its reading of a plate, so one car can produce 3-10 messages with the same
+#   event `id`. Two helpers hold SHORT LISTS (the last 8 entries, separated by |):
+#     input_text.frigate_last_plate_event : event ids already notified
+#     input_text.frigate_last_plate       : "PLATE@unixtime" of recent notifications
+#   A message is ignored if its id is already in the first list (same car), or if
+#   the same plate was notified in the last 300 s (same car driving past again).
+#   Lists (not single values) are needed so that TWO cars read at the same time
+#   do not overwrite each other's entry. The `tag` on the notification also makes
+#   the phone REPLACE an older notification with the same tag.
+#   Trade-off: the first reading is the one you get; if Frigate later corrects
+#   a character, you will not be told. Raise `recognition_threshold` in the
+#   Frigate config if you see wrong first readings.
+
+- id: frigate_plate_notify
+  alias: "Frigate: license plate recognised -> phone"
+  description: "One notification per car with the plate text and a snapshot."
+  mode: queued          # do not drop messages that arrive in quick succession
+  max: 10
+  triggers:
+    - trigger: mqtt
+      topic: frigate/tracked_object_update
+      # Only LPR messages (face / description messages use the same topic).
+      value_template: "{{ value_json.type }}"
+      payload: "lpr"
+  conditions:
+    # A plate must be present.
+    - condition: template
+      value_template: "{{ trigger.payload_json.plate | default('') | length > 0 }}"
+    # Event id not already notified (same car).
+    - condition: template
+      value_template: >
+        {{ trigger.payload_json.id not in states('input_text.frigate_last_plate_event').split('|') }}
+    # Same plate not notified within the last 300 s (same car again).
+    - condition: template
+      value_template: >
+        {% set ns = namespace(recent=false) %}
+        {% for e in states('input_text.frigate_last_plate').split('|') if '@' in e %}
+          {% set p, ts = e.split('@') %}
+          {% if p == trigger.payload_json.plate and as_timestamp(now()) - ts | int(0) < 300 %}
+            {% set ns.recent = true %}
+          {% endif %}
+        {% endfor %}
+        {{ not ns.recent }}
+  actions:
+    # Remember the event BEFORE sending, so a second message that arrives
+    # during sending is already filtered out. Keep the last 8 entries.
+    - action: input_text.set_value
+      target: { entity_id: input_text.frigate_last_plate_event }
+      data:
+        value: "{{ (states('input_text.frigate_last_plate_event').split('|') + [trigger.payload_json.id])[-8:] | join('|') }}"
+    - action: input_text.set_value
+      target: { entity_id: input_text.frigate_last_plate }
+      data:
+        value: "{{ (states('input_text.frigate_last_plate').split('|') + [trigger.payload_json.plate ~ '@' ~ (as_timestamp(now()) | int)])[-8:] | join('|') }}"
+    - action: notify.mobile_app_TODO_PHONE      # TODO: your notify service
+      data:
+        title: >
+          {% if trigger.payload_json.name %}Känd bil: {{ trigger.payload_json.name }}
+          {% else %}Okänd bil{% endif %}
+        message: >
+          Registreringsnummer {{ trigger.payload_json.plate }}
+          ({{ (trigger.payload_json.score * 100) | round(0) }} % säker)
+          vid {{ trigger.payload_json.camera }}
+        data:
+          tag: "frigate-plate-{{ trigger.payload_json.id }}"
+          group: frigate-plates
+          # Snapshot through the Frigate integration (works without exposing Frigate).
+          image: "/api/frigate/notifications/{{ trigger.payload_json.id }}/snapshot.jpg"
+          # iOS: show the picture on long-press; Android: shown in the shade.
+          attachment:
+            url: "/api/frigate/notifications/{{ trigger.payload_json.id }}/snapshot.jpg"
+            content-type: jpeg
+          # Tapping the notification opens the snapshot (iOS: url, Android:
+          # clickAction). Change to one of your own dashboards if you like.
+          # (Not verified on a phone: if tapping does nothing, use a dashboard path.)
+          url: "/api/frigate/notifications/{{ trigger.payload_json.id }}/snapshot.jpg"
+          clickAction: "/api/frigate/notifications/{{ trigger.payload_json.id }}/snapshot.jpg"
+
+
+# -----------------------------------------------------------------------------
+# Indoor test: person detected -> phone. Use this FIRST, before cars.
+# It triggers on "end" of a tracked object, which happens once per person, so
+# it is de-duplicated by nature. The snapshot is final at that moment.
+# Disable (or delete) this automation when the test is done.
+# `this.attributes.last_triggered` = when THIS automation last ran (cooldown).
+# -----------------------------------------------------------------------------
+- id: frigate_person_test_notify
+  alias: "Frigate: person detected (indoor test) -> phone"
+  description: "Test notification so you can verify camera, Hailo, MQTT and the phone path."
+  mode: single
+  triggers:
+    - trigger: mqtt
+      topic: frigate/events
+      value_template: "{{ value_json.type }}"
+      payload: "end"
+  conditions:
+    - condition: template
+      value_template: >
+        {{ trigger.payload_json.after.label == 'person'
+           and trigger.payload_json.after.has_snapshot }}
+    # Cooldown: at most one every 60 s, so walking back and forth does not spam.
+    - condition: template
+      value_template: >
+        {% set last = this.attributes.last_triggered %}
+        {{ last is none or (now() - last).total_seconds() > 60 }}
+  actions:
+    - action: notify.mobile_app_TODO_PHONE      # TODO: your notify service
+      data:
+        title: "Frigate testar: person"
+        message: >
+          Person sedd av {{ trigger.payload_json.after.camera }}
+          (säkerhet {{ (trigger.payload_json.after.top_score * 100) | round(0) }} %)
+        data:
+          tag: "frigate-person-{{ trigger.payload_json.after.id }}"
+          group: frigate-test
+          image: "/api/frigate/notifications/{{ trigger.payload_json.after.id }}/snapshot.jpg"
+          attachment:
+            url: "/api/frigate/notifications/{{ trigger.payload_json.after.id }}/snapshot.jpg"
+            content-type: jpeg
+
+# Variant (comment, not active): notify when the car has a KNOWN name instead.
+# Frigate puts the known name in `after.sub_label` ([name, score]) on
+# frigate/events. Condition:
+#   {{ trigger.payload_json.after.label == 'car'
+#      and trigger.payload_json.after.sub_label is not none }}

@@ -1,0 +1,36 @@
+# Ready to paste: Settings -> Automations & scenes -> Create automation -> (...) -> Edit in YAML.
+# Replace everything there with this file. Change notify.mobile_app_TODO_PHONE first.
+# Needs the helpers from homeassistant/helpers.yaml (plate automation only).
+id: frigate_person_test_notify
+alias: "Frigate: person detected (indoor test) -> phone"
+description: "Test notification so you can verify camera, Hailo, MQTT and the phone path."
+mode: single
+triggers:
+  - trigger: mqtt
+    topic: frigate/events
+    value_template: "{{ value_json.type }}"
+    payload: "end"
+conditions:
+  - condition: template
+    value_template: >
+      {{ trigger.payload_json.after.label == 'person'
+         and trigger.payload_json.after.has_snapshot }}
+  # Cooldown: at most one every 60 s, so walking back and forth does not spam.
+  - condition: template
+    value_template: >
+      {% set last = this.attributes.last_triggered %}
+      {{ last is none or (now() - last).total_seconds() > 60 }}
+actions:
+  - action: notify.mobile_app_TODO_PHONE      # TODO: your notify service
+    data:
+      title: "Frigate testar: person"
+      message: >
+        Person sedd av {{ trigger.payload_json.after.camera }}
+        (säkerhet {{ (trigger.payload_json.after.top_score * 100) | round(0) }} %)
+      data:
+        tag: "frigate-person-{{ trigger.payload_json.after.id }}"
+        group: frigate-test
+        image: "/api/frigate/notifications/{{ trigger.payload_json.after.id }}/snapshot.jpg"
+        attachment:
+          url: "/api/frigate/notifications/{{ trigger.payload_json.after.id }}/snapshot.jpg"
+          content-type: jpeg
